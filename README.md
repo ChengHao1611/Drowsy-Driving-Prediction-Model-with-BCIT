@@ -16,10 +16,10 @@
 
 ## Reaction time 定義
 
-Reaction time 定義為「擾動開始」到「駕駛完成車道位置修正」之間的時間：
+Reaction time 定義為「擾動開始」到「駕駛開始修正車道位置」之間的時間：
 
 ```text
-Reaction time = 4312 發生時間 − 1111 或 1121 發生時間
+Reaction time = 4311 發生時間 − 1111 或 1121 發生時間
 ```
 
 使用的 Status event 編號如下：
@@ -28,10 +28,10 @@ Reaction time = 4312 發生時間 − 1111 或 1121 發生時間
 |---:|---|
 | 1111 | 左向擾動開始 |
 | 1121 | 右向擾動開始 |
-| 4311 | 駕駛開始修正車道位置，僅供檢查，不參與 reaction-time 計算 |
+| 4311 | 駕駛開始修正車道位置，作為 reaction-time 終點 |
 | 4312 | 駕駛完成車道位置修正 |
 
-每個 `1111` 或 `1121` 會配對到下一個尚未使用、且位於下一次擾動開始之前的 `4312`。如果沒有符合條件的 `4312`，該擾動會標記為 `unmatched`。
+每個 `1111` 或 `1121` 會配對到下一個尚未使用、且位於下一次擾動開始之前的 `4311`。如果缺少符合條件的 `4311`，程式會停止並回報錯誤，避免產生不完整的 reaction time。
 
 ## EDF
 選用FP2、O2、UVEOG、LVEOG、LN、ANG
@@ -49,7 +49,7 @@ python -m pip install -r requirements.txt
 執行 [`plot_all_reaction_time_from_edf.py`](plot_all_reaction_time_from_edf.py)：
 
 ```powershell
-python plot_all_reaction_time_from_edf.py "input.EDF" --output-dir results --max-reaction-time 20
+python plot_all_reaction_time_from_edf.py "input.EDF" --output-dir results --max-reaction-time 10
 ```
 
 程式只會實際載入 EDF 的 Status channel 資料，不會將所有 EEG channels 載入記憶體。
@@ -70,12 +70,11 @@ python plot_all_reaction_time_from_edf.py --help
 
 假設輸入檔案是 `subject01.EDF`，程式會輸出：
 
-- `results/subject01_reaction_time.csv`：每個擾動 event 的配對結果與真實 reaction time。
+- `results/subject01_reaction_time.csv`：每個擾動 event 與駕駛開始反應 event 的配對結果，以及真實 reaction time。
 - `results/subject01_status_events.csv`：從 Status channel 解出的完整 event 清單。
 - `results/subject01_reaction_time.png`：reaction time 與實驗時間的關係圖。
 
-圖的 X 軸是從 EDF 開始計算的實驗時間，Y 軸是 reaction time。預設顯示上限為 20 秒：
+圖的 X 軸是從 EDF 開始計算的實驗時間，Y 軸是 reaction time。預設顯示上限為 10 秒：
 
-- 20 秒以內使用圓點表示。
-- 超過 20 秒使用位於 20 秒線上的三角形表示；CSV 仍保留真實時間。
-- 找不到對應 `4312` 的 event 使用紅色叉號表示，CSV 中標記為 `unmatched`。
+- 10 秒以內使用圓點表示。
+- 超過 10 秒使用位於 10 秒線上的三角形表示；CSV 仍保留真實時間。

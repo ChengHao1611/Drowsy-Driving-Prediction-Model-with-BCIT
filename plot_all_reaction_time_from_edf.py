@@ -2,9 +2,9 @@
 """Plot the reaction time of every perturbation event in an EDF recording.
 
 Reaction time is measured from a left/right perturbation onset (Status event
-1111 or 1121) to the corresponding lane-correction completion (event 4312).
+1111 or 1121) to the corresponding driver-response onset (event 4311).
 
-python plot_all_reaction_time_from_edf.py "input.EDF" --output-dir results --max-reaction-time 20
+python plot_all_reaction_time_from_edf.py "input.EDF" --output-dir results --max-reaction-time 10
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ import numpy as np
 
 
 PERTURBATION_EVENTS = {1111: "left", 1121: "right"}
-CORRECTION_COMPLETE_EVENT = 4312
-DEFAULT_DISPLAY_LIMIT_SECONDS = 20.0
+DRIVER_RESPONSE_START_EVENT = 4311
+DEFAULT_DISPLAY_LIMIT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -49,20 +49,19 @@ class ReactionTimeRecord:
     perturbation_direction: str
     perturbation_sample: int
     perturbation_time_sec: float
-    completion_event_code: int | None
-    completion_sample: int | None
-    completion_time_sec: float | None
-    reaction_time_sec: float | None
-    display_reaction_time_sec: float | None
-    exceeds_display_limit: bool | None
-    match_status: str
+    response_event_code: int
+    response_sample: int
+    response_time_sec: float
+    reaction_time_sec: float
+    display_reaction_time_sec: float
+    exceeds_display_limit: bool
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "讀取 EDF 的 Status channel，畫出 EDF 裡每一個擾動 event 的 "
-            "reaction time（1111/1121 到 4312）。"
+            "reaction time（1111/1121 到駕駛開始反應的 4311）。"
         )
     )
     parser.add_argument("edf_path", type=Path, help="輸入的 .EDF 檔案")
@@ -81,14 +80,14 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--max-reaction-time",
         type=float,
         default=DEFAULT_DISPLAY_LIMIT_SECONDS,
-        help="圖表的 reaction-time 顯示上限，單位為秒（預設：20）",
+        help="圖表的 reaction-time 顯示上限，單位為秒（預設：10）",
     )
     parser.add_argument(
         "--status-mask",
         default="auto",
         help=(
             "Status 位元遮罩：auto、none 或整數（例如 0xffff）。"
-            "預設 auto 會選擇最能辨識 1111、1121、4312 的方式。"
+            "預設 auto 會選擇最能辨識 1111、1121、4311 的方式。"
         ),
     )
     parser.add_argument(
@@ -171,7 +170,7 @@ def choose_physical_to_code_scale(
         if candidate is not None and candidate not in scales:
             scales.append(candidate)
 
-    target_codes = set(PERTURBATION_EVENTS) | {CORRECTION_COMPLETE_EVENT}
+    target_codes = set(PERTURBATION_EVENTS) | {DRIVER_RESPONSE_START_EVENT}
     best_values: np.ndarray | None = None
     best_scale = scales[0]
     best_score = -1
@@ -261,7 +260,7 @@ def choose_status_mask(raw_values: np.ndarray, requested: str) -> tuple[int | No
         label = "none" if mask is None else hex(mask)
         return mask, label
 
-    target_codes = set(PERTURBATION_EVENTS) | {CORRECTION_COMPLETE_EVENT}
+    target_codes = set(PERTURBATION_EVENTS) | {DRIVER_RESPONSE_START_EVENT}
     candidates: list[int | None] = [None, 0xFFFF, 0xFFFFFF]
     best_mask: int | None = None
     best_score = -1
@@ -326,21 +325,21 @@ def extract_status_events(
 def pair_reaction_times(
     events: Sequence[StatusEvent], display_limit_seconds: float
 ) -> list[ReactionTimeRecord]:
-    """Pair each perturbation onset with one later correction-completion event.
+    """Pair each perturbation onset with one later driver-response onset event.
 
-    A completion must occur before the next perturbation onset. This prevents one
-    completion event from being assigned across two different perturbations.
+    A response must occur before the next perturbation onset. This prevents one
+    response event from being assigned across two different perturbations.
     """
 
     if display_limit_seconds <= 0:
         raise ValueError("Reaction-time 顯示上限必須大於 0 秒。")
 
     perturbations = [event for event in events if event.status_code in PERTURBATION_EVENTS]
-    completions = [
-        event for event in events if event.status_code == CORRECTION_COMPLETE_EVENT
+    responses = [
+        event for event in events if event.status_code == DRIVER_RESPONSE_START_EVENT
     ]
     records: list[ReactionTimeRecord] = []
-    completion_cursor = 0
+    response_cursor = 0
 
     for index, perturbation in enumerate(perturbations):
         next_perturbation_sample = (
@@ -350,38 +349,26 @@ def pair_reaction_times(
         )
 
         while (
-            completion_cursor < len(completions)
-            and completions[completion_cursor].sample <= perturbation.sample
+            response_cursor < len(responses)
+            and responses[response_cursor].sample <= perturbation.sample
         ):
-            completion_cursor += 1
+            response_cursor += 1
 
-        completion: StatusEvent | None = None
-        if completion_cursor < len(completions):
-            candidate = completions[completion_cursor]
-            if candidate.sample < next_perturbation_sample:
-                completion = candidate
-                completion_cursor += 1
-
-        if completion is None:
-            records.append(
-                ReactionTimeRecord(
-                    event_index=index + 1,
-                    perturbation_event_code=perturbation.status_code,
-                    perturbation_direction=PERTURBATION_EVENTS[perturbation.status_code],
-                    perturbation_sample=perturbation.sample,
-                    perturbation_time_sec=perturbation.experiment_time_sec,
-                    completion_event_code=None,
-                    completion_sample=None,
-                    completion_time_sec=None,
-                    reaction_time_sec=None,
-                    display_reaction_time_sec=None,
-                    exceeds_display_limit=None,
-                    match_status="unmatched",
-                )
+        if (
+            response_cursor >= len(responses)
+            or responses[response_cursor].sample >= next_perturbation_sample
+        ):
+            raise ValueError(
+                "擾動事件 "
+                f"{index + 1}（{perturbation.status_code}，"
+                f"{perturbation.experiment_time_sec:.6f} 秒）"
+                "在下一次擾動前找不到駕駛開始反應事件 4311。"
             )
-            continue
 
-        reaction_time = completion.experiment_time_sec - perturbation.experiment_time_sec
+        response = responses[response_cursor]
+        response_cursor += 1
+
+        reaction_time = response.experiment_time_sec - perturbation.experiment_time_sec
         exceeds_limit = reaction_time > display_limit_seconds
         records.append(
             ReactionTimeRecord(
@@ -390,21 +377,20 @@ def pair_reaction_times(
                 perturbation_direction=PERTURBATION_EVENTS[perturbation.status_code],
                 perturbation_sample=perturbation.sample,
                 perturbation_time_sec=perturbation.experiment_time_sec,
-                completion_event_code=completion.status_code,
-                completion_sample=completion.sample,
-                completion_time_sec=completion.experiment_time_sec,
+                response_event_code=response.status_code,
+                response_sample=response.sample,
+                response_time_sec=response.experiment_time_sec,
                 reaction_time_sec=reaction_time,
                 display_reaction_time_sec=min(reaction_time, display_limit_seconds),
                 exceeds_display_limit=exceeds_limit,
-                match_status="matched",
             )
         )
 
     return records
 
 
-def format_float(value: float | None) -> str:
-    return "" if value is None else f"{value:.6f}"
+def format_float(value: float) -> str:
+    return f"{value:.6f}"
 
 
 def write_status_events_csv(path: Path, events: Sequence[StatusEvent]) -> None:
@@ -439,13 +425,12 @@ def write_reaction_times_csv(
         "perturbation_direction",
         "perturbation_sample",
         "perturbation_time_sec",
-        "completion_event_code",
-        "completion_sample",
-        "completion_time_sec",
+        "response_event_code",
+        "response_sample",
+        "response_time_sec",
         "reaction_time_sec",
         "display_reaction_time_sec",
         "exceeds_display_limit",
-        "match_status",
     ]
     with path.open("w", newline="", encoding="utf-8-sig") as file:
         writer = csv.DictWriter(file, fieldnames=fieldnames)
@@ -458,21 +443,16 @@ def write_reaction_times_csv(
                     "perturbation_direction": record.perturbation_direction,
                     "perturbation_sample": record.perturbation_sample,
                     "perturbation_time_sec": format_float(record.perturbation_time_sec),
-                    "completion_event_code": record.completion_event_code or "",
-                    "completion_sample": (
-                        "" if record.completion_sample is None else record.completion_sample
-                    ),
-                    "completion_time_sec": format_float(record.completion_time_sec),
+                    "response_event_code": record.response_event_code,
+                    "response_sample": record.response_sample,
+                    "response_time_sec": format_float(record.response_time_sec),
                     "reaction_time_sec": format_float(record.reaction_time_sec),
                     "display_reaction_time_sec": format_float(
                         record.display_reaction_time_sec
                     ),
-                    "exceeds_display_limit": (
-                        ""
-                        if record.exceeds_display_limit is None
-                        else str(record.exceeds_display_limit).lower()
-                    ),
-                    "match_status": record.match_status,
+                    "exceeds_display_limit": str(
+                        record.exceeds_display_limit
+                    ).lower(),
                 }
             )
 
@@ -488,16 +468,13 @@ def plot_reaction_times(
     within_limit = [
         record
         for record in records
-        if record.reaction_time_sec is not None
-        and record.reaction_time_sec <= display_limit_seconds
+        if record.reaction_time_sec <= display_limit_seconds
     ]
     over_limit = [
         record
         for record in records
-        if record.reaction_time_sec is not None
-        and record.reaction_time_sec > display_limit_seconds
+        if record.reaction_time_sec > display_limit_seconds
     ]
-    unmatched = [record for record in records if record.reaction_time_sec is None]
 
     fig, axis = plt.subplots(figsize=(16, 7))
 
@@ -542,18 +519,6 @@ def plot_reaction_times(
             zorder=4,
         )
 
-    if unmatched:
-        axis.scatter(
-            [record.perturbation_time_sec for record in unmatched],
-            [display_limit_seconds] * len(unmatched),
-            marker="x",
-            s=48,
-            color="#c62828",
-            linewidths=1.5,
-            label="No matching 4312 event",
-            zorder=5,
-        )
-
     axis.axhline(
         display_limit_seconds,
         color="#6b6b6b",
@@ -596,10 +561,9 @@ def validate_required_events(events: Sequence[StatusEvent]) -> None:
             "Status channel 中找不到擾動開始事件 1111 或 1121。"
             f"目前辨識到的 event codes：{preview or '無'}"
         )
-    if CORRECTION_COMPLETE_EVENT not in observed_codes:
-        print(
-            "警告：Status channel 中沒有 4312；所有擾動事件都會標記為 unmatched。",
-            file=sys.stderr,
+    if DRIVER_RESPONSE_START_EVENT not in observed_codes:
+        raise ValueError(
+            "Status channel 中沒有駕駛開始反應事件 4311，無法計算 reaction time。"
         )
 
 
@@ -647,11 +611,9 @@ def run(args: argparse.Namespace) -> tuple[Path, Path, Path]:
         experiment_duration_seconds=experiment_duration_seconds,
     )
 
-    matched_count = sum(record.match_status == "matched" for record in reaction_records)
     over_limit_count = sum(
-        record.exceeds_display_limit is True for record in reaction_records
+        record.exceeds_display_limit for record in reaction_records
     )
-    unmatched_count = len(reaction_records) - matched_count
 
     print(f"EDF：{edf_path}")
     print(f"Status channel：{status_channel}")
@@ -659,9 +621,8 @@ def run(args: argparse.Namespace) -> tuple[Path, Path, Path]:
     print(f"Status mask：{mask_label}")
     print(f"Baseline code：{baseline_code}")
     print(f"擾動事件：{len(reaction_records)}")
-    print(f"成功配對：{matched_count}")
+    print(f"成功配對：{len(reaction_records)}")
     print(f"超過 {args.max_reaction_time:g} 秒：{over_limit_count}")
-    print(f"未配對：{unmatched_count}")
     print(f"Reaction-time CSV：{reaction_csv}")
     print(f"Status-events CSV：{status_csv}")
     print(f"Reaction-time 圖：{plot_path}")

@@ -3,6 +3,8 @@
 
 Reaction time is measured from a left/right perturbation onset (Status event
 1111 or 1121) to the corresponding lane-correction completion (event 4312).
+
+python plot_all_reaction_time_from_edf.py "input.EDF" --output-dir results --max-reaction-time 20
 """
 
 from __future__ import annotations
